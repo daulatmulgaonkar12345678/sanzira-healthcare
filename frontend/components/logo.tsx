@@ -14,6 +14,11 @@ import Image from "next/image";
  * recompressed. Its own white background matches the paper surfaces it sits
  * on, so no plate or styling is needed around it. Sizing is always by height
  * with `w-auto`, which keeps the aspect ratio intact.
+ *
+ * `unoptimized` serves the original PNG straight from /images/ instead of
+ * routing it through /_next/image, whose optimiser returns 404 in production.
+ * The artwork is already web-ready and displayed below its natural size, so no
+ * optimisation is needed.
  */
 
 type LogoProps = {
@@ -30,6 +35,7 @@ export function Logo({ className = "h-11 w-auto", priority = false }: LogoProps)
       width={1275}
       height={634}
       priority={priority}
+      unoptimized
       className={className}
     />
   );
