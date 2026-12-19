@@ -26,7 +26,6 @@ async def lifespan(app: FastAPI):
         log.info("MongoDB connected (db=%s) and indexes ensured", settings.mongo_db)
     except Exception as exc:  # pragma: no cover
         log.error("MongoDB unavailable at start-up: %s", exc)
-    settings.media_root.mkdir(parents=True, exist_ok=True)
     yield
 
 
@@ -66,14 +65,38 @@ def _media_is_safe(path) -> bool:
     )
 
 
-if _media_is_safe(settings.media_root):
-    settings.media_root.mkdir(parents=True, exist_ok=True)
+def _ensure_media_dir(path: Path) -> bool:
+    """Create the media directory, never raising.
+
+    On Vercel the deployment bundle is read-only, so a stray MEDIA_ROOT under it
+    raises OSError(E30) and used to abort import of the whole application,
+    taking every /api route down with it. A missing media folder must never
+    stop the API from booting.
+    """
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        log.error("Media directory %s is not writable (%s); no local media will be served.", path, exc)
+        return False
+    return True
+
+
+def setup_media(app: FastAPI) -> bool:
+    """Mount MEDIA_URL on the upload folder when it is safe and usable."""
+    if not _media_is_safe(settings.media_root):
+        log.error(
+            "Refusing to serve MEDIA_ROOT=%s: it is the project folder or contains application "
+            "files. Point MEDIA_ROOT at a dedicated upload directory.",
+            settings.media_root,
+        )
+        return False
+    if not _ensure_media_dir(settings.media_root):
+        return False
     app.mount(settings.media_url, StaticFiles(directory=str(settings.media_root)), name="media")
-else:  # pragma: no cover - configuration error, surfaced loudly at startup
-    raise RuntimeError(
-        f"Refusing to serve MEDIA_ROOT={settings.media_root}: it is the project folder or contains "
-        "application files. Point MEDIA_ROOT at a dedicated upload directory."
-    )
+    return True
+
+
+MEDIA_MOUNTED = setup_media(app)
 
 
 @app.exception_handler(RequestValidationError)

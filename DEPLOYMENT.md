@@ -50,12 +50,14 @@ Do not put the Atlas URI in source code, frontend variables, or a committed file
 
 Create a Cloudinary account and copy its server-side connection URL. Add it only to the backend environment as `CLOUDINARY_URL`.
 
-Cloudinary is required for production uploads because Vercel function filesystems are ephemeral and cannot be treated as persistent shared storage. Local disk storage is for development only.
+Cloudinary is required for production uploads because Vercel function filesystems are ephemeral and cannot be treated as persistent shared storage. Local disk storage is for development only. Without `CLOUDINARY_URL` in production, an upload attempt returns HTTP 503 with a configuration message instead of writing a file that would be lost.
 
 Set:
 - `MEDIA_URL=/media`
-- `MEDIA_ROOT=/tmp/media` (temporary fallback only; uploaded production images must be stored in Cloudinary)
+- `MEDIA_ROOT=/tmp/media` (writable temporary folder; uploads still go to Cloudinary, never here)
 - `MAX_IMAGE_MB=4` to stay below the Vercel function request-body limit identified in the deployment audit.
+
+`MEDIA_ROOT` no longer has to be set on Vercel: the backend detects the serverless environment (`VERCEL` or `AWS_LAMBDA_FUNCTION_NAME`) and uses `/tmp/media`, relocating any value inside the read-only bundle — such as `/var/task/media`, which previously raised `OSError: [Errno 30] Read-only file system` at import and returned 500 for every `/api/*` route. Setting it explicitly is still supported and recommended for clarity.
 
 Never expose `CLOUDINARY_URL` as a `NEXT_PUBLIC_*` variable.
 
@@ -76,9 +78,10 @@ Add the following in Vercel → Project → Settings → Environment Variables. 
 | `COOKIE_SECURE` | `true` |
 | `SESSION_COOKIE` | `sanzira_admin` |
 | `SESSION_HOURS` | `12` |
-| `CLOUDINARY_URL` | Cloudinary server-side URL (secret) |
-| `MEDIA_ROOT` | `/tmp/media` |
+| `CLOUDINARY_URL` | Cloudinary server-side URL (secret) — required in production |
+| `MEDIA_ROOT` | `/tmp/media` (recommended; auto-detected if unset) |
 | `MEDIA_URL` | `/media` |
+| `ALLOW_LOCAL_MEDIA_IN_PRODUCTION` | `false` (leave unset unless a persistent disk is mounted) |
 | `MAX_IMAGE_MB` | `4` |
 | `REQUIRE_COMPLIANCE_APPROVAL` | `true` |
 

@@ -1,4 +1,9 @@
-"""Safe image storage: local disk by default, Cloudinary when CLOUDINARY_URL is set."""
+"""Safe image storage: Cloudinary when configured, otherwise local disk.
+
+Production and serverless deployments have no durable filesystem, so uploads
+require CLOUDINARY_URL there; a clear configuration error is returned instead of
+writing files that would disappear on the next deploy.
+"""
 from __future__ import annotations
 
 import hashlib
@@ -47,6 +52,13 @@ async def store_image(file: UploadFile, admin_email: str) -> dict[str, str]:
 
     if settings.cloudinary_url:
         return _store_cloudinary(data, sniffed)
+
+    if settings.media_requires_cloudinary:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Image storage is not configured. Set CLOUDINARY_URL: this deployment has no durable "
+            "local disk, so uploads are not stored on the server.",
+        )
 
     digest = hashlib.sha256(data).hexdigest()[:12]
     folder = settings.media_root / "products"

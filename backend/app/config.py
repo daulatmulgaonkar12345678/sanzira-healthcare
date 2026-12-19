@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 
@@ -35,6 +36,28 @@ def _bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _is_serverless() -> bool:
+    """True on Vercel/Lambda, where the deployment bundle is a read-only filesystem.
+
+    Writing under the bundle raises OSError(E30) and used to abort application
+    import, so uploads have to live in the platform's writable temporary folder.
+    """
+    if os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        return True
+    return any(os.getenv(name) for name in ("VERCEL", "VERCEL_ENV", "VERCEL_URL"))
+
+
+def _writable_temp_dir() -> Path:
+    """The one directory a serverless function may write to (/tmp on Vercel)."""
+    return Path(tempfile.gettempdir()).resolve()
+
+
+def _default_media_root() -> Path:
+    if _is_serverless():
+        return _writable_temp_dir() / "media"
+    return (BASE_DIR / "media").resolve()
+
+
 class Settings:
     """Runtime settings resolved once at import time."""
 
@@ -55,14 +78,26 @@ class Settings:
         # Admin bootstrap: used by the seed script only, never by the API at runtime.
         self.admin_email: str = os.getenv("ADMIN_EMAIL", "")
         self.admin_password: str = os.getenv("ADMIN_PASSWORD", "")
-        # Image storage: local disk by default, Cloudinary when configured.
-        default_media_root = (BASE_DIR / "media").resolve()
+        # Image storage: Cloudinary when configured, otherwise local disk.
+        self.serverless: bool = _is_serverless()
+        default_media_root = _default_media_root()
         candidate_root = Path(_env("MEDIA_ROOT", str(default_media_root))).expanduser().resolve()
         # A relative or "dot" value would silently become the working directory
         # and publish app source and .env over HTTP, so it falls back to the
         # dedicated folder instead.
         unsafe_roots = {Path(candidate_root.anchor).resolve(), Path.cwd().resolve(), BASE_DIR.resolve()}
-        self.media_root: Path = default_media_root if candidate_root in unsafe_roots else candidate_root
+        media_root = default_media_root if candidate_root in unsafe_roots else candidate_root
+        if self.serverless:
+            # The bundle is read-only: a MEDIA_ROOT such as /var/task/media can
+            # never be created there, so it resolves to the writable /tmp folder.
+            try:
+                media_root.relative_to(_writable_temp_dir())
+            except ValueError:
+                media_root = _default_media_root()
+        self.media_root: Path = media_root
+        # Serverless and production filesystems are not durable, so uploads must
+        # go to Cloudinary rather than silently vanishing on the next deploy.
+        self.allow_local_media_in_production: bool = _bool("ALLOW_LOCAL_MEDIA_IN_PRODUCTION", False)
         # MEDIA_URL is a URL path, never a filesystem path. Reject anything that
         # is not a clean "/segment" value (e.g. a Windows path leaked in by a shell).
         raw_media_url = _env("MEDIA_URL", "/media")
@@ -82,6 +117,13 @@ class Settings:
     @property
     def is_production(self) -> bool:
         return os.getenv("APP_ENV", "development").lower() == "production"
+
+    @property
+    def media_requires_cloudinary(self) -> bool:
+        """Uploads must use Cloudinary unless local disk is explicitly trusted."""
+        if self.allow_local_media_in_production:
+            return False
+        return self.is_production or self.serverless
 
 
 @lru_cache
