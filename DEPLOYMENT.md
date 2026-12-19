@@ -1,331 +1,150 @@
-# Deploying SANZIRA Healthcare
+# Deploying SANZIRA Healthcare on Vercel
 
-Two services and one database:
+## Architecture
 
-```
-Vercel          Next.js frontend (public site + /admin)   ──┐
-                                                          ├─► MongoDB Atlas
-Render          FastAPI backend (API + /media)           ──┘
-```
+This repository is deployed as one Vercel multi-service project:
 
-`/api/*` and `/media/*` are rewritten by Next.js to the backend, so the browser only ever talks to
-the site's own origin and the `httpOnly` session cookie stays same-origin.
+- **frontend** — Next.js, public website and admin dashboard, serves `/`.
+- **backend** — FastAPI, public API at `/api/*` and uploaded media at `/media/*`.
+- **MongoDB Atlas** — persistent application database.
+- **Cloudinary** — persistent product image storage.
 
-Read section **12. What has and has not been verified** before you tell anyone this is live.
+The Vercel project uses the root-level `vercel.json`. No Render service is part of this deployment. No service bindings are required: browser requests already use same-origin `/api/*` paths and the backend is publicly routed there.
 
----
+## 1. Before deployment
 
-## 1. Before you start
+Have these accounts ready:
 
-| You need | Why |
+- Vercel
+- MongoDB Atlas
+- Cloudinary
+- Your domain registrar/DNS access (when ready to connect a custom domain)
+
+Keep the GitHub repository private. Never commit `.env`, production credentials, database dumps, or uploaded customer data.
+
+## 2. Vercel project setup
+
+Import `daulatmulgaonkar12345678/sanzira-healthcare` from GitHub.
+
+- Project name: `sanzira-healthcare`
+- Root directory: repository root (`./`)
+- Use the multi-service import flow.
+- Confirm the detected service names and roots exactly:
+  - `backend` → root `backend`, framework `fastapi`, entrypoint `app.main:app`
+  - `frontend` → root `frontend`, framework `nextjs`
+- The root `vercel.json` routes `/api/*` and `/media/*` to backend; all other paths go to frontend.
+
+The services feature may be marked beta in Vercel. Confirm it is enabled for the account and inspect each service's build logs. Do not assume a successful import means the application is production-ready.
+
+## 3. MongoDB Atlas
+
+1. Create a production database/user with least privilege: `readWrite` on database `sanzira`.
+2. Copy the Atlas SRV connection string into the Vercel backend environment variable `MONGO_URI`.
+3. Set `MONGO_DB=sanzira`.
+4. Configure Atlas Network Access. Vercel Functions do not provide a fixed outbound IP on standard plans. If using `0.0.0.0/0`, understand that it permits network access from any IP; strong unique credentials and least-privilege database access remain essential. Prefer a supported static-egress/network option if available.
+5. Configure backups appropriate to the Atlas tier and test restoration before storing important production records.
+
+Do not put the Atlas URI in source code, frontend variables, or a committed file.
+
+## 4. Cloudinary image storage
+
+Create a Cloudinary account and copy its server-side connection URL. Add it only to the backend environment as `CLOUDINARY_URL`.
+
+Cloudinary is required for production uploads because Vercel function filesystems are ephemeral and cannot be treated as persistent shared storage. Local disk storage is for development only.
+
+Set:
+- `MEDIA_URL=/media`
+- `MEDIA_ROOT=/tmp/media` (temporary fallback only; uploaded production images must be stored in Cloudinary)
+- `MAX_IMAGE_MB=4` to stay below the Vercel function request-body limit identified in the deployment audit.
+
+Never expose `CLOUDINARY_URL` as a `NEXT_PUBLIC_*` variable.
+
+## 5. Environment variables
+
+Add the following in Vercel → Project → Settings → Environment Variables. Use the Production environment first. Add Preview values only if preview deployments are intentionally connected to a separate test database and test Cloudinary account.
+
+### Backend service
+
+| Variable | Value |
 | --- | --- |
-| A MongoDB Atlas account | Production database |
-| A Render account (or any host that runs a Docker-less Python service) | Backend |
-| A Vercel account | Frontend |
-| The domain, pointed where you want it | Canonical URLs, sitemap, Search Console |
-| A long random `JWT_SECRET` | Signs every admin session |
+| `APP_ENV` | `production` |
+| `MONGO_URI` | Atlas SRV connection string (secret) |
+| `MONGO_DB` | `sanzira` |
+| `JWT_SECRET` | New cryptographically random secret, at least 64 characters |
+| `SITE_URL` | Exact production origin, e.g. `https://<assigned-vercel-domain>` |
+| `CORS_ORIGINS` | Same exact production origin; comma-separated if more than one canonical origin is deliberately supported |
+| `COOKIE_SECURE` | `true` |
+| `SESSION_COOKIE` | `sanzira_admin` |
+| `SESSION_HOURS` | `12` |
+| `CLOUDINARY_URL` | Cloudinary server-side URL (secret) |
+| `MEDIA_ROOT` | `/tmp/media` |
+| `MEDIA_URL` | `/media` |
+| `MAX_IMAGE_MB` | `4` |
+| `REQUIRE_COMPLIANCE_APPROVAL` | `true` |
 
-Local prerequisites, for reference: Python 3.11+, Node 18+, MongoDB 6+.
+Optional notification variables: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, and `ENQUIRY_NOTIFICATION_EMAIL`.
 
-Generate a secret:
+### Frontend service
 
-```bash
-python -c "import secrets; print(secrets.token_urlsafe(48))"
-```
-
----
-
-## 2. MongoDB Atlas
-
-1. Create a project, then a **free M0 cluster** (upgrade to a paid tier once you have real traffic and
-   want point-in-time recovery).
-2. **Database Access → Add New Database User.** Use password authentication with a generated
-   password. Give it `readWrite` on the `sanzira` database only — not `atlasAdmin`.
-3. **Network Access → Add IP Address.** Add the backend host's outbound IP.
-   - Render's outbound IPs are not static on every plan. If you cannot pin them, add
-     `0.0.0.0/0` and keep the database user's password strong and rotated; Atlas still requires
-     credentials, and port 27017 is only reachable with the user's name and password.
-   - If you can pin the IP (Render dedicated IPs / a static-egress proxy), do that instead.
-4. **Connect → Drivers**, copy the SRV string:
-
-   ```
-   mongodb+srv://<user>:<password>@<cluster>.mongodb.net/?retryWrites=true&w=majority
-   ```
-
-   Percent-encode characters in the password (`@` → `%40`, `#` → `%23`). The database name goes in
-   `MONGO_DB`, not in the URI, so the app can create and index collections itself.
-
-5. **Backups.** On M10+ enable *Cloud Backup* with daily snapshots and a retention window. On the free
-   tier there is no automated backup: schedule `mongodump` yourself (section 8).
-6. Keep the cluster in the region closest to your backend (e.g. `ap-south-1` Mumbai for an Indian
-   audience, matching Pune).
-
-The application creates its own indexes on start-up (`ensure_indexes()`), including the unique
-`products.slug`, `products.sku`, `enquiries.reference_number`, `categories.slug`/`name`,
-`admin_users.email` and `slug_redirects.old_slug`, plus a text index for catalogue search. Nothing
-needs to be created by hand.
-
----
-
-## 3. Backend on Render
-
-**New → Web Service**, connect the repository, set:
-
-| Setting | Value |
+| Variable | Value |
 | --- | --- |
-| Root directory | `backend` |
-| Runtime | Python 3.12 |
-| Build command | `pip install -r requirements.txt` |
-| Start command | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
-| Health check path | `/api/health` |
-
-Environment variables (Render → Environment):
-
-```
-APP_ENV=production
-MONGO_URI=mongodb+srv://...
-MONGO_DB=sanzira
-JWT_SECRET=<48+ random characters>
-SESSION_HOURS=12
-SESSION_COOKIE=sanzira_admin
-COOKIE_SECURE=true
-SITE_URL=https://sanzirahealthcare.com
-CORS_ORIGINS=https://sanzirahealthcare.com,https://www.sanzirahealthcare.com
-MEDIA_URL=/media
-MAX_IMAGE_MB=6
-REQUIRE_COMPLIANCE_APPROVAL=true
-ENQUIRY_RATE_LIMIT=5
-ENQUIRY_RATE_WINDOW=600
-LOGIN_RATE_LIMIT=8
-LOGIN_RATE_WINDOW=300
-```
-
-`ADMIN_EMAIL` and `ADMIN_PASSWORD` are only read by the seed script. Set them for the one-off seed
-run, then **delete them from the service** — the running API never uses them, and leaving the
-bootstrap password in the dashboard keeps a known password next to the app.
-
-Notes that matter:
-
-- **`SITE_URL` must be the public HTTPS origin, with no trailing slash.** It is the base of every
-  canonical URL and every sitemap entry. Set it wrong and Google indexes the wrong host.
-- **`COOKIE_SECURE=true` in production.** Without it the session cookie is also sent over plain
-  HTTP; with it, sign-in only works over HTTPS (which is what you want).
-- **Images need somewhere to live.** Render's filesystem is ephemeral. Choose one:
-  - *Cloudinary* (recommended): set `CLOUDINARY_URL=cloudinary://<api_key>:<api_secret>@<cloud_name>`.
-    Uploads go to Cloudinary and `og:image` points at the returned `secure_url`. Nothing to persist.
-  - *Render persistent disk*: add a disk mounted at `/var/data`, then set
-    `MEDIA_ROOT=/var/data/media`. The API refuses to start if `MEDIA_ROOT` is the project folder or
-    contains `.env`, `app/`, `requirements.txt`, `scripts/` or `tests/` — that guard exists because
-    pointing it at the code directory would publish your secrets over `/media/`.
-- **Do not set `MEDIA_ROOT` to a relative path.** An empty or relative value falls back to
-  `backend/media` on purpose.
-- **Free instances sleep.** A sleeping instance means the first request after a pause is slow, and
-  the next.js build-time fetches may time out. Use a paid instance for production, or keep it awake.
-
-First deploy, once:
-
-```bash
-# Render → Shell (or run locally against the production MONGO_URI)
-cd backend
-python -m scripts.seed          # creates the single administrator
-```
-
-Then sign in at `https://<your-domain>/admin/login` and change the password from **Settings**.
-Changing the password invalidates every existing session.
-
----
-
-## 4. Frontend on Vercel
-
-**Add New → Project**, import the repository, set **Root Directory** to `frontend`. Framework preset
-Next.js. Build command `npm run build`, output is detected automatically.
-
-Environment variables (Production **and** Preview):
-
-```
-API_URL=https://sanzira-api.onrender.com
-NEXT_PUBLIC_SITE_URL=https://sanzirahealthcare.com
-SESSION_COOKIE=sanzira_admin
-```
-
-- `API_URL` is the backend's public HTTPS origin, no trailing slash. `next.config.js` rewrites
-  `/api/:path*` and `/media/:path*` to it.
-- `NEXT_PUBLIC_SITE_URL` must be identical to the backend's `SITE_URL`. Next uses it for canonical
-  links and the sitemap; a mismatch produces canonicals pointing at the wrong host.
-- `SESSION_COOKIE` must match the backend's `SESSION_COOKIE`.
-
-Add the domain under **Settings → Domains**. Pick one canonical host and redirect the other
-(`www` ↔ apex) so the site is not indexed twice.
-
----
-
-## 5. Environment variable reference
-
-`backend/.env` in production:
-
-| Variable | Example | Notes |
-| --- | --- | --- |
-| `APP_ENV` | `production` | Turns on production cookie behaviour |
-| `MONGO_URI` | `mongodb+srv://…` | Atlas SRV string |
-| `MONGO_DB` | `sanzira` | Database name |
-| `JWT_SECRET` | 48+ random chars | Rotating it signs everyone out |
-| `SESSION_HOURS` | `12` | Session lifetime |
-| `SESSION_COOKIE` | `sanzira_admin` | Must match the frontend |
-| `COOKIE_SECURE` | `true` | HTTPS-only cookie |
-| `SITE_URL` | `https://sanzirahealthcare.com` | Canonical + sitemap base |
-| `CORS_ORIGINS` | `https://sanzirahealthcare.com` | Comma separated, no spaces needed |
-| `MEDIA_ROOT` | `/var/data/media` | Dedicated upload folder, or leave unset with Cloudinary |
-| `MEDIA_URL` | `/media` | URL path prefix |
-| `CLOUDINARY_URL` | `cloudinary://key:secret@cloud` | Optional; enables hosted images |
-| `MAX_IMAGE_MB` | `6` | Upload limit |
-| `REQUIRE_COMPLIANCE_APPROVAL` | `true` | Regulated products need approval before publishing |
-| `ENQUIRY_RATE_LIMIT` / `_WINDOW` | `5` / `600` | Enquiries per IP per 10 minutes |
-| `LOGIN_RATE_LIMIT` / `_WINDOW` | `8` / `300` | Sign-in attempts per IP per 5 minutes |
-| `SMTP_HOST` … `ENQUIRY_NOTIFICATION_EMAIL` | empty | Optional email notification; enquiries are always saved first |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | — | Seed script only; remove after seeding |
-
-`frontend` environment:
-
-| Variable | Example |
-| --- | --- |
-| `API_URL` | `https://sanzira-api.onrender.com` |
-| `NEXT_PUBLIC_SITE_URL` | `https://sanzirahealthcare.com` |
+| `API_URL` | Exact production origin, same as `SITE_URL` (no trailing slash) |
+| `NEXT_PUBLIC_SITE_URL` | Exact production origin, same as `SITE_URL` |
 | `SESSION_COOKIE` | `sanzira_admin` |
 
-Never commit either `.env`. Both are covered by `.gitignore`.
+The frontend's server-rendered pages use `API_URL`; leaving it unset makes server-rendered catalogue/admin data fall back or appear empty. The browser uses relative `/api/*` requests, which the root rewrite routes to FastAPI. The session cookie name must match on both services.
 
----
-
-## 6. Post-deploy checklist
-
-Run these against the live domain, in this order. Each one is a real check, not a formality.
-
-1. `https://<domain>/` returns 200 and shows the company name and GSTIN.
-2. `https://<domain>/robots.txt` lists `Disallow: /admin`, `Disallow: /api` and the sitemap line.
-3. `https://<domain>/sitemap.xml` returns 200 and contains `/products/<slug>` for every published
-   product.
-4. `https://<domain>/admin` redirects to `/admin/login` when signed out.
-5. Sign in, add a product, publish it, open its public page: title, description, canonical and
-   `og:image` are all present and point at the live domain.
-6. Submit the Contact form; the enquiry appears in `/admin/enquiries` as NEW.
-7. Rename a product's slug; the old URL returns a permanent redirect.
-8. Unpublish it; the page 404s and leaves the sitemap.
-9. `https://<backend>/media/.env` and `https://<backend>/media/app/config.py` return 404.
-10. `curl -I https://<backend>/api/admin/products` returns 401 without a session.
-11. Open the site on a phone: no sideways scrolling, menu opens, forms are usable one-handed.
-12. Upload a product image, confirm it is served and appears as `og:image`.
-
----
-
-## 7. Google Search Console
-
-1. **Add property.** Domain property (DNS TXT record) is best: it covers `www`, apex and every
-   protocol. URL-prefix property works too if you cannot edit DNS.
-2. **Verify.** Publish the TXT record, wait for propagation, click *Verify*.
-3. **Submit the sitemap.** Sitemaps → Add a new sitemap → `sitemap.xml` (the full URL is
-   `https://<domain>/sitemap.xml`). Status should become *Success* within a day.
-4. **Inspect a product URL** with *URL Inspection* → *Request indexing*. Do this for the pages that
-   matter most, not every product at once.
-5. **Check Page indexing weekly** for the first month. Common first-deploy surprises:
-   - *Alternate page with proper canonical tag* — the `www`/apex duplicate. Add the redirect.
-   - *Excluded by noindex* — a product still in DRAFT is served with `noindex`; publish it.
-   - *Crawled – currently not indexed* — normal for a new site with no inbound links. It is a
-     ranking/link problem, not a technical one.
-6. **Rich Results Test** on one product URL after any change to the product template. The JSON-LD
-   deliberately contains no offers, ratings or review counts, because none exist.
-7. Submitting a sitemap does not cause indexing, and nothing here can guarantee ranking. Google
-   crawls on its own schedule; a new site can take days to weeks.
-
-Set `SITE_URL` and `NEXT_PUBLIC_SITE_URL` to the same canonical host **before** submitting the
-sitemap, or Search Console will report the sitemap URLs as belonging to a different property.
-
----
-
-## 8. Backups and recovery
-
-**Atlas automated backups** (M10+): enable Cloud Backup, daily snapshots, 7–30 day retention. Test a
-restore into a scratch cluster once, so you know the procedure before you need it.
-
-**Manual `mongodump`** (works on any tier):
-
+Generate `JWT_SECRET` locally with a cryptographically secure generator, for example:
 ```bash
-mongodump --uri="$MONGO_URI" --db=sanzira --out=./backup-$(date +%F)
+python -c "import secrets; print(secrets.token_hex(32))"
 ```
+Enter the output directly into Vercel; do not commit it or paste it into chat.
 
-Restore:
+Do not set `ADMIN_EMAIL` or `ADMIN_PASSWORD` as permanent runtime variables. They are used only by the one-time administrator seed script. Seed the administrator against the production Atlas database from a trusted local environment, then remove bootstrap credentials from the environment. Change the initial admin password immediately after first login.
 
-```bash
-mongorestore --uri="$MONGO_URI" --db=sanzira --drop ./backup-2026-12-18
-```
+## 6. Deployment and build verification
 
-Schedule it (cron, GitHub Action, or Render cron job) and copy the archive off the host. A backup on
-the same disk as the data is not a backup.
+After the root configuration and environment variables are saved, deploy the project from the approved branch. Check logs for both services separately.
 
-**Uploaded images.** With Cloudinary, Cloudinary keeps them; enable its backup if your plan offers
-it. With a Render disk, `tar czf media-$(date +%F).tar.gz /var/data/media` on the same schedule.
+Verify:
+1. `/` loads the public website.
+2. `/api/health` returns a healthy API/database status.
+3. `/api/products` responds successfully.
+4. `/robots.txt` and `/sitemap.xml` are served by the frontend and contain the correct canonical production origin.
+5. `/admin/login` loads and admin authentication works.
+6. Admin can create, edit, publish and unpublish a product.
+7. Product images upload to Cloudinary and continue loading after a new deployment.
+8. Contact and product enquiries are saved with initial status `NEW`.
+9. Admin status updates and private notes work.
+10. Anonymous requests to admin APIs are rejected.
+11. Old product slugs redirect correctly; unpublished products are not publicly accessible or in the sitemap.
+12. Test responsive layouts on desktop and mobile.
 
-**What to back up together.** The database and the images must be restored to a matching point,
-because documents store `/media/products/<name>` paths. Losing the images leaves live pages with
-broken pictures; losing the database leaves orphaned files.
+Do not announce the site as live until these checks pass.
 
-**Recovery order.** Restore Mongo → restore media → deploy backend → deploy frontend → run the
-post-deploy checklist (section 6). Slug redirects live in `slug_redirects` and come back with the
-database, so old URLs keep working.
+## 7. Domain and SEO
 
----
+Once the Vercel-assigned domain works, choose one canonical hostname. Set that exact origin consistently in backend `SITE_URL`, backend `CORS_ORIGINS`, frontend `API_URL`, and frontend `NEXT_PUBLIC_SITE_URL`. Add the custom domain in Vercel and configure DNS as Vercel instructs. Redirect the alternate www/apex hostname to the chosen canonical hostname.
 
-## 9. Routine operations
+Only after production URLs are stable:
+- Verify the domain in Google Search Console.
+- Submit `https://<canonical-domain>/sitemap.xml`.
+- Inspect representative product URLs.
+- Check canonical tags, robots directives, structured data and image previews.
 
-| Task | How |
-| --- | --- |
-| Add a product | `/admin/products/new` → fill → **Save & publish** |
-| Change SEO title/description | Product editor → *SEO (automatic)* → type an override; clear it to resume generation |
-| Rename a product URL | Change *URL slug*; the old URL gets a permanent redirect automatically |
-| Unpublish | Product editor → **Unpublish**, or the archive action. Page 404s and leaves the sitemap |
-| Answer an enquiry | `/admin/enquiries` → open → set status, add private notes |
-| Export enquiries | *Export CSV* on the enquiries screen |
-| Change company details | `/admin/settings` (contact, address, GSTIN) and `/admin/content` (introduction, tagline) |
-| Rotate the admin password | `/admin/settings` → change password; every session is signed out |
-| Rotate `JWT_SECRET` | Change it and redeploy; everyone is signed out |
-| Audit trail | Every product, category, settings and enquiry change is written to `audit_logs` |
+Sitemap submission does not guarantee indexing or ranking.
 
----
+## 8. Security and operational notes
 
-## 10. Upgrading
+- Keep the GitHub repository private.
+- Ensure `.env` and `backend/media/` remain ignored by Git.
+- Never expose database, JWT, SMTP or Cloudinary secrets to frontend/public variables.
+- Use a separate test database and test Cloudinary account for Preview deployments; never let preview builds write to production data.
+- Atlas credentials should have only the permissions required by the application.
+- Vercel functions have ephemeral filesystems; Cloudinary is the persistent image store.
+- The current in-process rate limiter is per serverless instance, not a globally shared rate limit. Consider a shared rate-limit store before relying on it for high-volume abuse prevention.
+- Rotate any secret that may have been exposed. Removing a secret from the latest commit does not remove it from Git history.
 
-```bash
-cd backend  && pip install -r requirements.txt && python -m pytest -q
-cd frontend && npm ci && npm run build
-```
+## 9. Deployment status
 
-Deploy backend first, then frontend: the frontend reads fields the backend serves, so a new frontend
-against an old backend is the fragile order, not the reverse. Indexes are created at start-up and are
-idempotent, so a redeploy needs no migration step.
-
----
-
-## 11. Troubleshooting
-
-| Symptom | Cause | Fix |
-| --- | --- | --- |
-| Sign-in succeeds but the dashboard bounces back to login | Cookie not accepted cross-origin | `COOKIE_SECURE=true` + HTTPS on both; `SESSION_COOKIE` identical on both services |
-| 401 on every admin call from the site | `API_URL` wrong, or the backend is asleep | Check the backend origin; open `<backend>/api/health` directly |
-| Canonicals point at `localhost:3000` | `SITE_URL` / `NEXT_PUBLIC_SITE_URL` unset at build time | Set both and redeploy the frontend (it is baked in at build) |
-| Images 404 after a redeploy | Ephemeral filesystem | Set `CLOUDINARY_URL` or mount a persistent disk at `MEDIA_ROOT` |
-| Backend will not start: "Refusing to serve MEDIA_ROOT" | `MEDIA_ROOT` points at the code folder | Point it at a dedicated folder such as `/var/data/media` |
-| 429 on the contact form | Enquiry rate limit per IP | Expected under a burst; raise `ENQUIRY_RATE_LIMIT` only if abuse is not a concern |
-| `pytest` fails with "MongoDB is required" | No database reachable | Start MongoDB, or point `MONGO_URI` at a scratch cluster |
-
----
-
-## 12. What has and has not been verified
-
-Verified locally, by running it (see `README.md` for the numbers): the full workflow in a real
-Chrome against the production build, the backend test suite against a real MongoDB, the production
-build, image upload and serving, authorization on admin routes, and that `.env` and source files are
-not reachable through `/media`.
-
-**Not verified, because it has not been done:** nothing in this project is deployed. No Render
-service, Vercel project, Atlas cluster or domain exists yet, and the site is **not** submitted to or
-indexed by Google. Everything in sections 2–8 is a procedure to follow, not a report of a completed
-deployment. Treat the first real deploy as an untested path and run section 6 against it.
+This document describes the intended Vercel architecture and procedure. A successful Git commit or Vercel import is not proof of a successful production deployment. Record the actual deployment URL, commit, service build results, database health and post-deploy test results only after they have been observed.
