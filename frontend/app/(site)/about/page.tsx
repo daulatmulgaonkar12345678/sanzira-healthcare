@@ -95,7 +95,7 @@ export default async function AboutPage() {
               <p className="font-medium text-ink">Visiting or sending documents?</p>
               <p className="mt-1">
                 Use the registered address above and confirm the appointment with the team first. Telephone and
-                email are published from the administrator settings when available.
+                email are listed on the contact page.
               </p>
               <Link href="/contact" className="mt-3 inline-flex text-accent hover:text-accent-deep">
                 Go to contact page

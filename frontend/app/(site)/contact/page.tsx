@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { Metadata } from "next";
 import { Clock, Mail, MapPin, Phone } from "lucide-react";
 import { EnquiryForm } from "@/components/enquiry-form";
-import { addressLines, getSite } from "@/lib/site";
+import { addressLines, getSite, mailto } from "@/lib/site";
 import { SITE_URL } from "@/lib/api";
 
 export const metadata: Metadata = {
@@ -90,7 +90,7 @@ export default async function ContactPage() {
                 <dt className="font-medium text-ink">Email</dt>
                 <dd className="mt-1 text-ink-soft">
                   {site.email ? (
-                    <a className="hover:text-ink" href={`mailto:${site.email}`}>
+                    <a className="hover:text-ink" href={mailto(site.email)}>
                       {site.email}
                     </a>
                   ) : (

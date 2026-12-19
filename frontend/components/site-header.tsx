@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { Menu, X, Phone, Mail } from "lucide-react";
 import { Wordmark } from "@/components/logo";
 import { cn } from "@/lib/utils";
+import { mailto } from "@/lib/contact";
 import type { SiteSettings } from "@/lib/types";
 
 export function SiteHeader({ site, links }: { site: SiteSettings; links: { href: string; label: string }[] }) {
@@ -103,7 +104,7 @@ export function SiteHeader({ site, links }: { site: SiteSettings; links: { href:
                 </a>
               ) : null}
               {site.email ? (
-                <a href={`mailto:${site.email}`} className="flex items-center gap-2">
+                <a href={mailto(site.email)} className="flex items-center gap-2">
                   <Mail className="h-4 w-4" aria-hidden /> {site.email}
                 </a>
               ) : null}

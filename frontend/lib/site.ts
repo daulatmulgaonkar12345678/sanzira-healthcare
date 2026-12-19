@@ -1,5 +1,12 @@
 import { apiFetch } from "@/lib/api";
 import type { SiteSettings } from "@/lib/types";
+import { PUBLIC_CONTACT_EMAIL } from "@/lib/contact";
+
+/**
+ * The public contact address lives in `lib/contact.ts` so client components can
+ * read it too. `getSite()` publishes it on every surface through `site.email`.
+ */
+export { PUBLIC_CONTACT_EMAIL, mailto } from "@/lib/contact";
 
 /** Company facts taken from the GST record. Never invented. */
 export const FALLBACK_SITE: SiteSettings = {
@@ -8,7 +15,7 @@ export const FALLBACK_SITE: SiteSettings = {
   gstin: "27ABSCS5154K1ZM",
   phone: "",
   alt_phone: "",
-  email: "",
+  email: PUBLIC_CONTACT_EMAIL,
   address_line1: "Sr. No. 6/1A, Kedareshor Park, Khopadenagar Gujarniba Road",
   address_line2: "Ambegaon BK, Haveli, Pune",
   city: "Pune",
@@ -26,7 +33,9 @@ export const FALLBACK_SITE: SiteSettings = {
 export async function getSite(): Promise<SiteSettings> {
   const data = await apiFetch<SiteSettings>("/api/site", { revalidate: 60 });
   if (!data) return FALLBACK_SITE;
-  return { ...FALLBACK_SITE, ...data };
+  const site = { ...FALLBACK_SITE, ...data };
+  // A blank stored address must not hide the published one.
+  return { ...site, email: site.email?.trim() || PUBLIC_CONTACT_EMAIL };
 }
 
 export function addressLines(site: SiteSettings): string[] {

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { ArrowRight, Check, FileText, Phone } from "lucide-react";
 import { BlisterIllustration } from "@/components/illustrations";
 import { ProductCard } from "@/components/product-card";
-import { getSite, addressLines } from "@/lib/site";
+import { getSite, addressLines, mailto } from "@/lib/site";
 import { apiFetch } from "@/lib/api";
 import type { Category, Paged, Product } from "@/lib/types";
 
@@ -253,7 +253,7 @@ export default async function HomePage() {
                   {site.phone || site.email ? (
                     <span className="flex flex-wrap gap-x-4 gap-y-1">
                       {site.phone ? <a href={`tel:${site.phone.replace(/\s/g, "")}`}>{site.phone}</a> : null}
-                      {site.email ? <a href={`mailto:${site.email}`}>{site.email}</a> : null}
+                      {site.email ? <a href={mailto(site.email)}>{site.email}</a> : null}
                     </span>
                   ) : (
                     <span className="text-ink-soft">

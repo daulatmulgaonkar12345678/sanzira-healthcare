@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { MapPin, Mail, Phone, ShieldCheck } from "lucide-react";
 import { Wordmark } from "@/components/logo";
-import { addressLines, LEGAL_LINKS, NAV_LINKS } from "@/lib/site";
+import { addressLines, LEGAL_LINKS, NAV_LINKS, mailto } from "@/lib/site";
 import type { SiteSettings } from "@/lib/types";
 
 export function SiteFooter({ site }: { site: SiteSettings }) {
@@ -45,7 +45,7 @@ export function SiteFooter({ site }: { site: SiteSettings }) {
                 <dt className="sr-only">Email</dt>
                 <Mail className="h-4 w-4 shrink-0 text-accent" aria-hidden />
                 <dd>
-                  <a className="text-ink-soft hover:text-ink" href={`mailto:${site.email}`}>
+                  <a className="text-ink-soft hover:text-ink" href={mailto(site.email)}>
                     {site.email}
                   </a>
                 </dd>
