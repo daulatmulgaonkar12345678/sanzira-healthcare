@@ -1,0 +1,506 @@
+// End-to-end browser verification of the real SANZIRA stack (Next + FastAPI + MongoDB).
+//
+// Not a mock: every step drives the running servers and reads what the browser
+// actually rendered. It creates a throwaway product and two enquiries, checks
+// them, then deletes the product so the catalogue is left clean.
+//
+// Usage — with the backend on :8000 and the frontend on :3000:
+//   node e2e/browser-check.mjs
+//
+// Environment:
+//   BASE_URL      frontend origin            (default http://localhost:3000)
+//   ADMIN_EMAIL   administrator email        (default: read from backend/.env)
+//   ADMIN_PASSWORD [credential redacted] password    [credential redacted] read from backend/.env)
+//   CHROME_PATH   Chrome/Edge executable     (default: common Windows paths)
+//   SHOTS         screenshot output folder   (default ./e2e/screenshots)
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+let puppeteer;
+try {
+  puppeteer = require("puppeteer-core");
+} catch {
+  console.error("puppeteer-core is not installed. Run: npm i -D puppeteer-core");
+  process.exit(2);
+}
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const BASE = process.env.BASE_URL || "http://localhost:3000";
+const SHOTS = process.env.SHOTS || path.join(ROOT, "e2e", "screenshots");
+
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+].filter(Boolean);
+const CHROME = CHROME_CANDIDATES.find((candidate) => fs.existsSync(candidate));
+if (!CHROME) {
+  console.error("No Chrome or Edge executable found. Set CHROME_PATH.");
+  process.exit(2);
+}
+
+fs.mkdirSync(SHOTS, { recursive: true });
+
+function readEnv() {
+  const file = path.join(ROOT, "backend", ".env");
+  const out = {};
+  if (!fs.existsSync(file)) return out;
+  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
+    const m = line.match(/^([A-Z0-9_]+)=(.*)$/);
+    if (m) out[m[1]] = m[2].trim().replace(/^["']|["']$/g, "");
+  }
+  return out;
+}
+
+const env = { ...readEnv(), ...process.env };
+if (!env.ADMIN_EMAIL || !env.ADMIN_PASSWORD) {
+  console.error("Set ADMIN_EMAIL and ADMIN_PASSWORD, or provide backend/.env with both.");
+  process.exit(2);
+}
+const results = [];
+let failures = 0;
+
+function record(name, ok, detail = "") {
+  results.push({ name, ok, detail });
+  if (!ok) failures += 1;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? ` — ${detail}` : ""}`);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function text(page, selector) {
+  return page.$eval(selector, (el) => el.textContent.replace(/\s+/g, " ").trim()).catch(() => "");
+}
+async function bodyText(page) {
+  return page.evaluate(() => document.body.innerText.replace(/\s+/g, " "));
+}
+async function shot(page, name, fullPage = true) {
+  // A screenshot is evidence, never a reason for the run to abort: a very tall
+  // page can exceed the protocol timeout, so shrink and retry, then give up.
+  for (const attempt of [{ fullPage }, { fullPage: false }]) {
+    try {
+      await page.screenshot({ path: path.join(SHOTS, `${name}.png`), ...attempt });
+      return;
+    } catch {
+      await sleep(300);
+    }
+  }
+  try {
+    await page.setViewport({ width: 1440, height: 900 }).catch(() => null);
+    await page.screenshot({ path: path.join(SHOTS, `${name}.png`), fullPage: false });
+  } catch {
+    console.log(`(screenshot skipped: ${name})`);
+  }
+}
+
+const browser = await puppeteer.launch({
+  executablePath: CHROME,
+  headless: "new",
+  args: ["--no-sandbox", "--disable-gpu", "--window-size=1440,900"],
+  protocolTimeout: 120000,
+});
+
+try {
+  const page = await browser.newPage();
+  const consoleErrors = [];
+  page.on("console", (m) => {
+    if (m.type() === "error") consoleErrors.push(m.text());
+  });
+  page.on("pageerror", (e) => consoleErrors.push(String(e)));
+
+  // ---------------------------------------------------------------- public --
+  await page.setViewport({ width: 1440, height: 900 });
+  await page.goto(`${BASE}/`, { waitUntil: "networkidle0" });
+  const home = await bodyText(page);
+  record("Home renders company identity", /SANZIRA HEALTHCARE/.test(home));
+  record("Home shows GSTIN in footer", /27ABSCS5154K1ZM/.test(home));
+  record("Home lists a product category", /Analgesics|Nutraceuticals|Rehydration/.test(home));
+  await shot(page, "01-home-1440");
+
+  await page.setViewport({ width: 390, height: 844 });
+  await page.goto(`${BASE}/`, { waitUntil: "networkidle0" });
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  record("Home has no sideways scroll at 390px", overflow <= 1, `overflow ${overflow}px`);
+  await shot(page, "02-home-390");
+  await page.setViewport({ width: 1440, height: 900 });
+
+  // catalogue + search
+  await page.goto(`${BASE}/products`, { waitUntil: "networkidle0" });
+  const catalogue = await bodyText(page);
+  record("Catalogue lists published products", /Paracetamol 500 mg/.test(catalogue));
+  await shot(page, "03-products");
+
+  await page.goto(`${BASE}/products?q=Vitamin`, { waitUntil: "networkidle0" });
+  const filtered = await bodyText(page);
+  record("Catalogue search narrows results", /Vitamin C 500 mg/.test(filtered) && !/Paracetamol 500 mg/.test(filtered));
+
+  await page.goto(`${BASE}/products?q=SZ-DEMO-003`, { waitUntil: "networkidle0" });
+  record("Search by SKU finds the product", /Oral Rehydration/.test(await bodyText(page)));
+
+  // product page: custom fields render from data
+  await page.goto(`${BASE}/products/paracetamol-500-mg-tablets`, { waitUntil: "networkidle0" });
+  const productHtml = await page.content();
+  const productText = await bodyText(page);
+  record("Product page shows the product name as H1", /Paracetamol 500 mg Tablets/.test(await text(page, "h1")));
+  record(
+    "Custom field 'Shelf Life' rendered publicly",
+    /Shelf Life/i.test(productText) && /24 Months/i.test(productText),
+  );
+  record("Custom field 'Packaging' rendered publicly", /10 x 10 tablets in a carton/i.test(productText));
+  record(
+    "Self-referencing canonical",
+    productHtml.includes('<link rel="canonical" href="http://localhost:3000/products/paracetamol-500-mg-tablets"'),
+  );
+  record("Product page is indexable", /name="robots" content="index, follow"/.test(productHtml));
+  record("Product JSON-LD present", /application\/ld\+json/.test(productHtml));
+  await shot(page, "04-product-detail");
+
+  // sitemap contains the published product
+  const sitemap = await (await fetch(`${BASE}/sitemap.xml`)).text();
+  record("Sitemap contains product URL", sitemap.includes("/products/paracetamol-500-mg-tablets"));
+  const robots = await (await fetch(`${BASE}/robots.txt`)).text();
+  record("robots.txt allows /products", /Allow: \//.test(robots) && /Disallow: \/admin/.test(robots));
+
+  // public registration must not exist
+  let regStatus = 0;
+  try {
+    regStatus = (await fetch(`${BASE}/register`)).status;
+  } catch {
+    regStatus = 0;
+  }
+  record("No public registration route", regStatus === 404, `GET /register -> ${regStatus}`);
+
+  // unauthenticated admin API access is rejected
+  const unauth = await fetch(`http://127.0.0.1:8000/api/admin/products`, { method: "GET" });
+  record("Unauthenticated admin API rejected", unauth.status === 401 || unauth.status === 403, `status ${unauth.status}`);
+  const unauthWrite = await fetch(`http://127.0.0.1:8000/api/admin/products`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Hack Product", sku: "HACK-1" }),
+  });
+  record(
+    "Unauthenticated product creation rejected",
+    unauthWrite.status === 401 || unauthWrite.status === 403,
+    `status ${unauthWrite.status}`,
+  );
+
+  // /admin redirects to login when anonymous
+  await page.goto(`${BASE}/admin`, { waitUntil: "networkidle0" });
+  record("Anonymous /admin redirects to login", page.url().includes("/admin/login"), page.url());
+
+  // ---------------------------------------------------------------- admin ---
+  await page.goto(`${BASE}/admin/login`, { waitUntil: "networkidle0" });
+  await page.type("#email", env.ADMIN_EMAIL);
+  await page.type("#password", "definitely-the-wrong-password");
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: "networkidle0" }).catch(() => null),
+    page.click('button[type="submit"]'),
+  ]);
+  await sleep(1200);
+  const badText = await bodyText(page);
+  record("Wrong password is refused", /invalid|incorrect|failed/i.test(badText), badText.slice(0, 120));
+  await shot(page, "05-login-error", false);
+
+  await page.$eval("#email", (el) => (el.value = ""));
+  await page.$eval("#password", (el) => (el.value = ""));
+  await page.type("#email", env.ADMIN_EMAIL);
+  await page.type("#password", env.ADMIN_PASSWORD);
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: "networkidle0" }).catch(() => null),
+    page.click('button[type="submit"]'),
+  ]);
+  await sleep(1500);
+  record("Admin login succeeds", page.url().includes("/admin") && !page.url().includes("login"), page.url());
+  await shot(page, "06-admin-dashboard");
+
+  const dash = await bodyText(page);
+  record("Dashboard shows real counts", /Total products/i.test(dash) && /New enquiries/i.test(dash));
+
+  // products list
+  await page.goto(`${BASE}/admin/products`, { waitUntil: "networkidle0" });
+  record("Admin product list renders", /Paracetamol 500 mg/.test(await bodyText(page)));
+  await shot(page, "07-admin-products");
+
+  // create product with custom fields through the UI
+  await page.goto(`${BASE}/admin/products/new`, { waitUntil: "networkidle0" });
+  await shot(page, "08-admin-new-product");
+  const stamp = Date.now().toString().slice(-6);
+  const newName = `Sanzira Test Syrup ${stamp}`;
+  const newSku = `TST-${stamp}`;
+  const newSlug = `sanzira-test-syrup-${stamp}`;
+
+  async function fill(selector, value) {
+    await page.$eval(
+      selector,
+      (el, v) => {
+        const proto = el.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, "value").set.call(el, v);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      },
+      value,
+    );
+  }
+  await fill("#name", newName);
+  await fill("#sku", newSku);
+  await fill("#brand", "Sanzira");
+  await fill("#product_type", "Syrup");
+  await fill("#composition", "Test composition 5 mg");
+  await fill("#strength", "5 mg/5 ml");
+  await fill("#pack_size", "100 ml bottle");
+  await fill("#short_description", "Test product created by the automated browser check.");
+  const descSel = "textarea#description, #description";
+  await fill(descSel, "Test product created by the automated browser check. Not for publication.");
+
+  // add two custom fields via the "Add custom field" control
+  for (const [label, value] of [
+    ["Flavour", "Orange"],
+    ["Volume", "100 ml"],
+  ]) {
+    const clicked = await page.evaluate(() => {
+      const buttons = Array.from(document.querySelectorAll("button"));
+      const target = buttons.find((b) => /add custom field/i.test(b.textContent || ""));
+      if (target) {
+        target.click();
+        return true;
+      }
+      return false;
+    });
+    if (!clicked) throw new Error("Add custom field button not found");
+    await sleep(250);
+    const filled = await page.evaluate(
+      ([l, v]) => {
+        const inputs = Array.from(document.querySelectorAll('input[id^="cf-label-"]'));
+        const labelInput = inputs[inputs.length - 1];
+        if (!labelInput) return false;
+        const idx = labelInput.id.replace("cf-label-", "");
+        const valueInput = document.getElementById(`cf-value-${idx}`);
+        if (!valueInput) return false;
+        const setVal = (el, val) => {
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+          setter.call(el, val);
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        setVal(labelInput, l);
+        setVal(valueInput, v);
+        return true;
+      },
+      [label, value],
+    );
+    if (!filled) throw new Error("Custom field row could not be filled");
+  }
+  await shot(page, "09-admin-custom-fields");
+
+  await page.evaluate(() => {
+    const btn = Array.from(document.querySelectorAll("button")).find((b) =>
+      /save & publish|save and publish/i.test(b.textContent || ""),
+    );
+    btn?.click();
+  });
+  await sleep(2500);
+  record("Product created and routed to its editor", page.url().includes("/admin/products/") && !page.url().endsWith("/new"), page.url());
+
+  // public page shows the new product and its custom fields
+  const created = await (await fetch(`http://127.0.0.1:8000/api/products?q=${encodeURIComponent(newSku)}`)).json();
+  const createdItem = (created.items || [])[0];
+  record("New product is public via the API", Boolean(createdItem), JSON.stringify(createdItem?.slug ?? null));
+  const slug = createdItem?.slug;
+
+  await page.goto(`${BASE}/products/${slug}`, { waitUntil: "networkidle0" });
+  const createdText = await bodyText(page);
+  record("New product page shows name", createdText.includes(newName));
+  record(
+    "New custom fields appear publicly",
+    /Flavour/i.test(createdText) && /Orange/i.test(createdText) && /Volume/i.test(createdText),
+  );
+  await shot(page, "10-new-product-public");
+
+  // edit: remove one custom field, confirm it disappears
+  const productId = createdItem.id;
+  await page.goto(`${BASE}/admin/products/${productId}`, { waitUntil: "networkidle0" });
+  const removed = await page.evaluate(() => {
+    const labelInput = Array.from(document.querySelectorAll('input[id^="cf-label-"]')).find(
+      (el) => el.value === "Flavour",
+    );
+    if (!labelInput) return false;
+    const btn = labelInput.closest("li").querySelector("button");
+    if (!btn) return false;
+    btn.click();
+    return true;
+  });
+  record("Removed the 'Flavour' custom field in the editor", removed);
+  await sleep(300);
+  await page.evaluate(() => {
+    const btn = Array.from(document.querySelectorAll("button")).find((b) =>
+      /save & publish|save and publish/i.test(b.textContent || ""),
+    );
+    btn?.click();
+  });
+  await sleep(2500);
+
+  await page.goto(`${BASE}/products/${slug}`, { waitUntil: "networkidle0" });
+  const afterText = await bodyText(page);
+  record("Removed custom field is gone from the public page", !/Flavour/i.test(afterText) && !/Orange/i.test(afterText));
+  record("Remaining custom field still shown", /Volume/i.test(afterText) && /100 ml/i.test(afterText));
+  await shot(page, "11-product-after-field-removal");
+
+  // ----------------------------------------------------------------- enquiries
+  const contactPage = await browser.newPage();
+  await contactPage.setViewport({ width: 1440, height: 900 });
+  await contactPage.goto(`${BASE}/contact`, { waitUntil: "networkidle0" });
+  const enquiryStamp = Date.now().toString().slice(-6);
+  await contactPage.type("#customer_name", `Browser Tester ${enquiryStamp}`);
+  await contactPage.type("#phone", "9876500011");
+  await contactPage.type("#email", `tester${enquiryStamp}@example.com`);
+  await contactPage.type("#subject", "Bulk supply question");
+  await contactPage.type("#message", "Automated browser check: please confirm pack sizes available.");
+  await contactPage.click('input[name="privacy_consent"]');
+  await shot(contactPage, "12-contact-form");
+  await contactPage.evaluate(() => {
+    const btn = Array.from(document.querySelectorAll("button")).find((b) => /send|submit/i.test(b.textContent || ""));
+    btn?.click();
+  });
+  await sleep(2500);
+  const contactResult = await bodyText(contactPage);
+  record("Contact form submits successfully", /received|thank|reference/i.test(contactResult), contactResult.slice(0, 140));
+  await shot(contactPage, "13-contact-confirmed");
+
+  // product enquiry
+  await contactPage.goto(`${BASE}/products/vitamin-c-500-mg-chewable-tablets`, { waitUntil: "networkidle0" });
+  // Deliberately scoped to the product's own enquiry section: the header has a
+  // global "Request information" link that goes to /contact instead.
+  const requested = await contactPage.evaluate(() => {
+    const section = document.querySelector("#enquiry");
+    if (!section) return false;
+    const link = Array.from(section.querySelectorAll("a")).find((b) =>
+      /request (product )?information/i.test(b.textContent || ""),
+    );
+    link?.click();
+    section.scrollIntoView();
+    return Boolean(document.querySelector("#enquiry #customer_name"));
+  });
+  record("Product page has a Request Information control", requested);
+  await sleep(600);
+  const productFormVisible = await contactPage.evaluate(() => Boolean(document.querySelector("#customer_name")));
+  if (productFormVisible) {
+    await contactPage.type("#customer_name", `Product Enquirer ${enquiryStamp}`);
+    await contactPage.type("#phone", "9876500022");
+    await contactPage.type("#email", `product${enquiryStamp}@example.com`);
+    await contactPage.type("#message", "Automated check: requesting product information.");
+    await contactPage.click('input[name="privacy_consent"]');
+    await contactPage.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll("button")).find((b) => /send|submit/i.test(b.textContent || ""));
+      btn?.click();
+    });
+    await sleep(2500);
+    record(
+      "Product enquiry submits",
+      /received|thank|reference/i.test(await bodyText(contactPage)),
+    );
+    await shot(contactPage, "14-product-enquiry");
+  } else {
+    await shot(contactPage, "14-product-enquiry");
+    record("Product enquiry form opens", false, "form not rendered after click");
+  }
+
+  // admin inbox
+  await page.goto(`${BASE}/admin/enquiries`, { waitUntil: "networkidle0" });
+  const inbox = await bodyText(page);
+  record("Contact enquiry appears in admin inbox", inbox.includes(`Browser Tester ${enquiryStamp}`));
+  record("Product enquiry records its product", /vitamin c/i.test(inbox));
+  await shot(page, "15-admin-enquiries");
+
+  const openNew = await page.evaluate(() => {
+    const link = Array.from(document.querySelectorAll("a")).find((a) =>
+      /Browser Tester/.test(a.textContent || ""),
+    );
+    if (link) {
+      link.click();
+      return true;
+    }
+    return false;
+  });
+  if (openNew) {
+    await sleep(2000);
+    const detail = await bodyText(page);
+    record("Enquiry detail opens with notes and status", /private notes/i.test(detail));
+    await page.evaluate(() => {
+      const btn = Array.from(document.querySelectorAll("button")).find((b) => /^contacted$/i.test((b.textContent || "").trim()));
+      btn?.click();
+    });
+    await sleep(1800);
+    await shot(page, "16-enquiry-detail");
+    const afterStatus = await bodyText(page);
+    record("Enquiry status can be changed", /saved/i.test(afterStatus) || /contacted/i.test(afterStatus));
+  }
+
+  // remaining admin screens
+  for (const [url, name, must] of [
+    ["/admin/categories", "17-admin-categories", /Category/i],
+    ["/admin/seo", "18-admin-seo", /SEO overview/i],
+    ["/admin/settings", "19-admin-settings", /GSTIN|Registered/i],
+    ["/admin/content", "20-admin-content", /Website content|introduction/i],
+  ]) {
+    await page.goto(`${BASE}${url}`, { waitUntil: "networkidle0" });
+    const t = await bodyText(page);
+    record(`Admin screen ${url} renders`, must.test(t), t.slice(0, 80));
+    await shot(page, name);
+  }
+
+  // unpublish removes from sitemap and public listing; page then 404s
+  await page.goto(`${BASE}/admin/products/${productId}`, { waitUntil: "networkidle0" });
+  const unpublished = await page.evaluate(async (id) => {
+    const res = await fetch(`/api/admin/products/${id}/status/DRAFT`, { method: "POST" });
+    return res.status;
+  }, productId);
+  record("Product can be unpublished", unpublished === 200, `status ${unpublished}`);
+  const sitemap2 = await (await fetch(`${BASE}/sitemap.xml`)).text();
+  record("Unpublished product leaves the sitemap", !sitemap2.includes(slug));
+  const goneStatus = await page.goto(`${BASE}/products/${slug}`, { waitUntil: "networkidle0" }).then((r) => r.status());
+  record("Unpublished product page returns 404", goneStatus === 404, `status ${goneStatus}`);
+
+  // archive + delete the throwaway record
+  const cleaned = await page.evaluate(async (id) => {
+    const a = await fetch(`/api/admin/products/${id}`, { method: "DELETE", });
+    return a.status;
+  }, productId);
+  record("Test product deleted", cleaned === 200 || cleaned === 204, `status ${cleaned}`);
+
+  // mobile admin check
+  await page.setViewport({ width: 390, height: 844 });
+  await page.goto(`${BASE}/admin`, { waitUntil: "networkidle0" });
+  const adminOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  record("Admin dashboard has no sideways scroll at 390px", adminOverflow <= 1, `overflow ${adminOverflow}px`);
+  await shot(page, "21-admin-390");
+
+  await page.setViewport({ width: 390, height: 844 });
+  await page.goto(`${BASE}/products/paracetamol-500-mg-tablets`, { waitUntil: "networkidle0" });
+  const productOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  );
+  record("Product page has no sideways scroll at 390px", productOverflow <= 1, `overflow ${productOverflow}px`);
+  await shot(page, "22-product-390");
+
+  const realErrors = consoleErrors.filter((e) => !/favicon|429|status of 404|status of 401/i.test(e));
+  record("No browser console errors on the pages visited", realErrors.length === 0, realErrors.slice(0, 3).join(" | "));
+} catch (error) {
+  record("E2E harness completed", false, String(error).slice(0, 400));
+} finally {
+  await browser.close();
+}
+
+fs.writeFileSync(path.join(SHOTS, "results.json"), JSON.stringify(results, null, 2));
+console.log(`\n${results.length - failures}/${results.length} checks passed`);
+process.exit(failures ? 1 : 0);

@@ -1,0 +1,41 @@
+# MASTER AI DEVELOPMENT INSTRUCTION
+# SANZIRA HEALTHCARE PRIVATE LIMITED
+## Pharmaceutical Website + Single Admin Dashboard + Automatic Product SEO
+
+Act as a senior full-stack developer, software architect, UI/UX designer and technical SEO engineer.
+
+Build a complete, modern, professional and production-ready pharmaceutical company website for SANZIRA HEALTHCARE PRIVATE LIMITED.
+
+The website must have:
+1. A public-facing pharmaceutical company website.
+2. A public product catalogue.
+3. A single secure Admin Login.
+4. Admin-controlled product management (Insert, Update, Delete).
+5. Customer Contact Us enquiry management.
+6. Automatic SEO generation whenever the Admin adds or updates a product.
+7. Dynamic product pages indexed and discoverable by Google.
+8. Simple custom product fields that the Admin can add whenever required.
+
+IMPORTANT: Keep the system simple. Do not introduce unnecessary customer accounts, seller accounts, user registration, shopping carts or complicated business workflows.
+
+---
+
+# 1. BUSINESS MODEL AND USER ACCESS
+
+This is a pharmaceutical product information and enquiry website.
+
+There are ONLY TWO TYPES OF VISITORS:
+
+**A. Public Visitors / Customers**
+
+- Can access the website without login.
+- Can browse all published products.
+- Can search products.
+- Can view product details.
+- Can submit Contact Us forms.
+- Can submit product-specific enquiries.
+- Cannot add, update or delete products.
+- Cannot access admin functionality.
+- Cannot register an account.
+- Cannot log in.
+
