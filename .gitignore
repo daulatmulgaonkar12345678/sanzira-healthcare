@@ -13,3 +13,9 @@ coverage/
 playwright-report/
 test-results/
 backend/media/
+
+# Local development artifacts
+.exvisit/
+
+# TypeScript build artifacts
+*.tsbuildinfo

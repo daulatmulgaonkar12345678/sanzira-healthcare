@@ -29,7 +29,7 @@ export function SiteHeader({ site, links }: { site: SiteSettings; links: { href:
     <header className="sticky top-0 z-40 border-b border-line bg-paper/95 backdrop-blur supports-[backdrop-filter]:bg-paper/85">
       <div className="container-x flex h-[68px] items-center justify-between gap-6">
         <Link href="/" aria-label="Sanzira Healthcare home" className="flex items-center">
-          <Wordmark />
+          <Wordmark compact priority />
         </Link>
 
         <nav aria-label="Primary" className="hidden items-center gap-8 md:flex">
