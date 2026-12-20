@@ -1,19 +1,40 @@
 import type { Metadata } from "next";
-import { Archivo_Narrow, Inter } from "next/font/google";
+import localFont from "next/font/local";
 import { SITE_URL } from "@/lib/api";
 import "./globals.css";
 
-const display = Archivo_Narrow({
-  subsets: ["latin"],
-  weight: ["500", "600", "700"],
+/**
+ * Fonts are bundled with the repository (SIL Open Font License) instead of
+ * fetched from Google at build time: a network hop to fonts.googleapis.com
+ * made the Vercel build fail whenever that request could not be completed.
+ */
+const display = localFont({
+  src: [
+    {
+      path: "../fonts/archivo-narrow-latin.woff2",
+      // One variable file covers the whole weight range used by the site.
+      weight: "400 700",
+      style: "normal",
+    },
+    {
+      path: "../fonts/archivo-narrow-latin-ext.woff2",
+      weight: "400 700",
+      style: "normal",
+    },
+  ],
   variable: "--font-display",
   display: "swap",
+  fallback: ["Archivo Narrow", "Arial Narrow", "system-ui", "sans-serif"],
 });
 
-const body = Inter({
-  subsets: ["latin"],
+const body = localFont({
+  src: [
+    { path: "../fonts/inter-latin.woff2", weight: "100 900", style: "normal" },
+    { path: "../fonts/inter-latin-ext.woff2", weight: "100 900", style: "normal" },
+  ],
   variable: "--font-body",
   display: "swap",
+  fallback: ["Inter", "system-ui", "-apple-system", "Segoe UI", "sans-serif"],
 });
 
 export const metadata: Metadata = {

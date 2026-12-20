@@ -112,6 +112,103 @@ def test_cross_origin_mutation_blocked(admin):
     assert resp.status_code == 403
 
 
+# --------------------------------------------------------------------------- #
+# Regression: production admin login returned 403 "Cross-origin request
+# blocked." because the same-origin guard only accepted SITE_URL/CORS_ORIGINS,
+# which were left at localhost on Vercel. The site's own origin must always pass
+# while a foreign origin stays blocked.
+# --------------------------------------------------------------------------- #
+def test_login_from_own_host_origin_is_allowed(client):
+    # TestClient reports host="testserver"; the browser talking to the site
+    # sends exactly that host in Origin.
+    resp = client.post(
+        "/api/auth/login",
+        json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD},
+        headers={"Origin": "http://testserver"},
+    )
+    assert resp.status_code == 200, resp.text
+
+
+def test_login_from_public_origin_is_allowed(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "site_url", "https://sanzira-healthcare.vercel.app")
+    monkeypatch.setattr(settings, "cors_origins", ["https://sanzira-healthcare.vercel.app"])
+    resp = client.post(
+        "/api/auth/login",
+        json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD},
+        headers={"Origin": "https://sanzira-healthcare.vercel.app"},
+    )
+    assert resp.status_code == 200, resp.text
+
+
+def test_login_from_site_url_with_trailing_slash_is_allowed(client, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "site_url", "https://sanzira-healthcare.vercel.app".rstrip("/"))
+    monkeypatch.setattr(settings, "cors_origins", ["https://sanzira-healthcare.vercel.app"])
+    resp = client.post(
+        "/api/auth/login",
+        json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD},
+        headers={"Origin": "https://sanzira-healthcare.vercel.app/"},
+    )
+    assert resp.status_code == 200, resp.text
+
+
+def test_login_from_foreign_origin_is_blocked(client):
+    resp = client.post(
+        "/api/auth/login",
+        json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert resp.status_code == 403
+    assert "Cross-origin" in resp.text
+
+
+def test_origin_null_is_blocked(client):
+    resp = client.post(
+        "/api/auth/login",
+        json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD},
+        headers={"Origin": "null"},
+    )
+    assert resp.status_code == 403
+
+
+def test_invalid_credentials_from_valid_origin_still_401(client):
+    resp = client.post(
+        "/api/auth/login",
+        json={"email": ADMIN_EMAIL, "password": WRONG},
+        headers={"Origin": "http://testserver"},
+    )
+    assert resp.status_code == 401
+
+
+def test_public_endpoints_unaffected_by_origin(client):
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/products", headers={"Origin": "https://evil.example"}).status_code == 200
+
+
+def test_vercel_host_is_used_when_site_url_missing(monkeypatch):
+    from app.config import Settings
+
+    monkeypatch.delenv("SITE_URL", raising=False)
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_URL", "sanzira-healthcare-abc123.vercel.app")
+    resolved = Settings()
+    assert resolved.site_url == "https://sanzira-healthcare-abc123.vercel.app"
+    assert resolved.site_url in resolved.cors_origins
+
+
+def test_explicit_site_url_wins_over_vercel_host(monkeypatch):
+    from app.config import Settings
+
+    monkeypatch.setenv("SITE_URL", "https://sanzira-healthcare.vercel.app")
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_URL", "sanzira-healthcare-abc123.vercel.app")
+    resolved = Settings()
+    assert resolved.site_url == "https://sanzira-healthcare.vercel.app"
+
+
 def test_admin_password_never_exposed(admin):
     resp = admin.get("/api/auth/me")
     assert "password" not in resp.text.lower()

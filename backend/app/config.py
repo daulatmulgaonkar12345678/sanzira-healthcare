@@ -58,6 +58,24 @@ def _default_media_root() -> Path:
     return (BASE_DIR / "media").resolve()
 
 
+def _vercel_origin() -> str:
+    """The deployment's own public origin, when running on Vercel.
+
+    SITE_URL is the authoritative value, but a deployment that forgets it used
+    to fall back to http://localhost:3000. That made every canonical URL and
+    sitemap entry point at localhost AND made the same-origin guard reject the
+    real site's own admin login. Vercel always exposes the hostname here.
+    """
+    for name in ("VERCEL_PROJECT_PRODUCTION_URL", "VERCEL_URL"):
+        value = _env(name)
+        if not value:
+            continue
+        if "://" in value:
+            return value.rstrip("/")
+        return f"https://{value.strip('/')}"
+    return ""
+
+
 class Settings:
     """Runtime settings resolved once at import time."""
 
@@ -69,12 +87,19 @@ class Settings:
         self.session_hours: int = int(os.getenv("SESSION_HOURS", "12"))
         self.cookie_name: str = os.getenv("SESSION_COOKIE", "sanzira_admin")
         self.cookie_secure: bool = _bool("COOKIE_SECURE", False)
-        self.site_url: str = os.getenv("SITE_URL", "http://localhost:3000").rstrip("/")
-        self.cors_origins: list[str] = [
-            o.strip() for o in os.getenv(
-                "CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
-            ).split(",") if o.strip()
-        ]
+        self.site_url: str = (
+            _env("SITE_URL") or _vercel_origin() or "http://localhost:3000"
+        ).rstrip("/")
+        # Origins allowed to send mutating requests. The site's own origin is
+        # always included so a correct SITE_URL can never lock the admin out.
+        if self.is_production:
+            default_origins = ""
+        else:
+            default_origins = "http://localhost:3000,http://127.0.0.1:3000"
+        origins = [o.strip() for o in os.getenv("CORS_ORIGINS", default_origins).split(",") if o.strip()]
+        if self.site_url not in origins:
+            origins.append(self.site_url)
+        self.cors_origins: list[str] = origins
         # Admin bootstrap: used by the seed script only, never by the API at runtime.
         self.admin_email: str = os.getenv("ADMIN_EMAIL", "")
         self.admin_password: str = os.getenv("ADMIN_PASSWORD", "")

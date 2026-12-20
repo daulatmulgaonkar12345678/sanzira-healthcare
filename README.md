@@ -243,7 +243,12 @@ confirm `/admin` is not indexable, and delete the demo catalogue if you seeded i
 - Enquiry and login endpoints are rate limited; enquiries carry a honeypot field.
 - Uploads are limited by MIME type, extension and size, and stored under a generated name.
 - Every product, category, settings and enquiry change is written to `audit_logs`.
-- Cross-origin state-changing requests are rejected by a same-origin guard.
+- Cross-origin state-changing requests are rejected by a same-origin guard. The allow-list is
+  built from `SITE_URL`, `CORS_ORIGINS`, the hostname the hosting platform assigned
+  (`VERCEL_URL` / `VERCEL_PROJECT_PRODUCTION_URL`) and, outside production, the address the ASGI
+  server is bound to. The `Host` and `X-Forwarded-Proto` headers are never trusted, because a
+  caller controls both. Origins compare on scheme, host and port, with the port that each scheme
+  implies by default (80 for http, 443 for https) treated as equivalent to its absence.
 
 ## 10. What is not done
 
